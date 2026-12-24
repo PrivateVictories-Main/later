@@ -254,15 +254,17 @@ jobs:
         run: ./windows/scripts/find-browsers.ps1
       - name: Publish a Release app
         run: dotnet publish windows/Later.App/Later.App.csproj -c Release -r ${{ matrix.rid }} -p:Platform=${{ matrix.arch }} --self-contained true -o windows/out/${{ matrix.rid }}
-      - name: Experiment build with ReadyToRun (not shipped)
+      - name: Experiment build with ReadyToRun (not shipped; manual runs only)
+        if: github.event_name == 'workflow_dispatch'
         continue-on-error: true
         run: dotnet publish windows/Later.App/Later.App.csproj -c Release -r ${{ matrix.rid }} -p:Platform=${{ matrix.arch }} --self-contained true -p:PublishReadyToRun=true -o windows/out-r2r/${{ matrix.rid }}
       - name: Agent memory and CPU, cold and warm (Release)
         shell: pwsh
         run: |
           $r2r = 'windows/out-r2r/${{ matrix.rid }}/Later.exe'
-          $extra = if (Test-Path $r2r) { @{ ReadyToRunExe = $r2r } } else { @{} }
-          ./windows/scripts/measure-agent.ps1 -Exe "windows/out/${{ matrix.rid }}/Later.exe" -Seconds 30 -Experiment @extra
+          $extra = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { @{ Experiment = $true } } else { @{} }
+          if (Test-Path $r2r) { $extra.ReadyToRunExe = $r2r }
+          ./windows/scripts/measure-agent.ps1 -Exe "windows/out/${{ matrix.rid }}/Later.exe" -Seconds 30 @extra
       - name: Nothing left behind
         if: always()
         shell: pwsh
