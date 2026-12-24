@@ -141,16 +141,21 @@ jobs:
           LATER_REQUIRE_BROWSERS: '1'
 
   integration:
-    name: integration (${{ matrix.arch }})
+    name: integration ${{ matrix.suite.name }} (${{ matrix.target.arch }})
     needs: gate
     if: needs.gate.outputs.probe != 'true'
     strategy:
       fail-fast: false
       matrix:
-        include:
+        target:
           - { os: windows-2025, arch: x64 }
           - { os: windows-11-arm, arch: arm64 }
-    runs-on: ${{ matrix.os }}
+        # Balanced by measured time. "reader" is defined by what the others leave out, so a new test always runs somewhere.
+        suite:
+          - { name: heavy-pages, filter: 'FullyQualifiedName~PrivacyAndCost&FullyQualifiedName~HeavyPages' }
+          - { name: privacy, filter: 'FullyQualifiedName~PrivacyAndCost&FullyQualifiedName!~HeavyPages' }
+          - { name: reader, filter: 'FullyQualifiedName!~AgentIntegration&FullyQualifiedName!~PrivacyAndCost' }
+    runs-on: ${{ matrix.target.os }}
     timeout-minutes: 45
     env:
       GH_TOKEN: ${{ github.token }}
@@ -166,7 +171,7 @@ jobs:
         shell: pwsh
         run: ./windows/scripts/find-browsers.ps1
       - name: Reader integration tests
-        run: dotnet test windows/Later.Windows.Tests -c Release --filter "Category=Integration&FullyQualifiedName!~AgentIntegration" --logger "console;verbosity=detailed"
+        run: dotnet test windows/Later.Windows.Tests -c Release --filter "Category=Integration&${{ matrix.suite.filter }}" --logger "console;verbosity=detailed"
       - name: Nothing left behind
         if: always()
         shell: pwsh
@@ -176,19 +181,24 @@ jobs:
           Remove-Item -Recurse -Force (Join-Path $env:RUNNER_TEMP 'helium-dl') -ErrorAction SilentlyContinue
           Get-ChildItem $env:TEMP -Filter 'LaterIT-*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
 
-  # The background agent as a real process beside real browsers: saves, the lock handoff, a crash, and the cold cost (gate G2).
+  # The background agent as a real process beside real browsers: saves, the lock handoff, a crash.
   agent:
-    name: agent (${{ matrix.arch }})
+    name: agent ${{ matrix.suite.name }} (${{ matrix.target.arch }})
     needs: gate
     if: needs.gate.outputs.probe != 'true'
     strategy:
       fail-fast: false
       matrix:
-        include:
+        target:
           - { os: windows-2025, rid: win-x64, arch: x64 }
           - { os: windows-11-arm, rid: win-arm64, arch: arm64 }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+        # Balanced by measured time. "handoff" is defined by what the others leave out, so a new test always runs somewhere.
+        suite:
+          - { name: clean-exit, filter: 'FullyQualifiedName~ACleanAppExit' }
+          - { name: crash, filter: 'FullyQualifiedName~AnAppCrash|FullyQualifiedName~TheAgentSavesAPage' }
+          - { name: handoff, filter: 'FullyQualifiedName!~ACleanAppExit&FullyQualifiedName!~AnAppCrash&FullyQualifiedName!~TheAgentSavesAPage' }
+    runs-on: ${{ matrix.target.os }}
+    timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
       LATER_REQUIRE_BROWSERS: '1'
@@ -202,14 +212,48 @@ jobs:
       - name: Find browsers
         shell: pwsh
         run: ./windows/scripts/find-browsers.ps1
-      - name: Publish a Debug app (test hooks) and a Release app (measurement)
-        run: |
-          dotnet publish windows/Later.App/Later.App.csproj -c Debug -r ${{ matrix.rid }} -p:Platform=${{ matrix.arch }} --self-contained true -o windows/out-debug/${{ matrix.rid }}
-          dotnet publish windows/Later.App/Later.App.csproj -c Release -r ${{ matrix.rid }} -p:Platform=${{ matrix.arch }} --self-contained true -o windows/out/${{ matrix.rid }}
+      - name: Publish a Debug app (test hooks)
+        run: dotnet publish windows/Later.App/Later.App.csproj -c Debug -r ${{ matrix.target.rid }} -p:Platform=${{ matrix.target.arch }} --self-contained true -o windows/out-debug/${{ matrix.target.rid }}
       - name: Agent integration tests
         env:
-          LATER_EXE: '${{ github.workspace }}/windows/out-debug/${{ matrix.rid }}/Later.exe'
-        run: dotnet test windows/Later.Windows.Tests -c Release --filter "Category=Integration&FullyQualifiedName~AgentIntegration" --logger "console;verbosity=detailed"
+          LATER_EXE: '${{ github.workspace }}/windows/out-debug/${{ matrix.target.rid }}/Later.exe'
+        run: dotnet test windows/Later.Windows.Tests -c Release --filter "Category=Integration&FullyQualifiedName~AgentIntegration&(${{ matrix.suite.filter }})" --logger "console;verbosity=detailed"
+      - name: Nothing left behind
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process Later,chrome -ErrorAction SilentlyContinue | Stop-Process -Force
+          Remove-Item -Recurse -Force (Join-Path $env:RUNNER_TEMP 'helium'), (Join-Path $env:RUNNER_TEMP 'helium-dl'), (Join-Path $env:LOCALAPPDATA 'Later') -ErrorAction SilentlyContinue
+          Get-ChildItem $env:TEMP -Filter 'LaterIT-*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+
+  # What the background agent costs, cold and warm (gate G2), on a machine of its own so no test shares it.
+  agent-cost:
+    name: agent cost (${{ matrix.arch }})
+    needs: gate
+    if: needs.gate.outputs.probe != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, rid: win-x64, arch: x64 }
+          - { os: windows-11-arm, rid: win-arm64, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LATER_REQUIRE_BROWSERS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: windows/global.json
+      - name: Find browsers
+        shell: pwsh
+        run: ./windows/scripts/find-browsers.ps1
+      - name: Publish a Release app
+        run: dotnet publish windows/Later.App/Later.App.csproj -c Release -r ${{ matrix.rid }} -p:Platform=${{ matrix.arch }} --self-contained true -o windows/out/${{ matrix.rid }}
       - name: Experiment build with ReadyToRun (not shipped)
         continue-on-error: true
         run: dotnet publish windows/Later.App/Later.App.csproj -c Release -r ${{ matrix.rid }} -p:Platform=${{ matrix.arch }} --self-contained true -p:PublishReadyToRun=true -o windows/out-r2r/${{ matrix.rid }}
